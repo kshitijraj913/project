@@ -9,53 +9,54 @@ import DocumentViewer from "@/components/DocumentViewer";
 import TutorialDialog from "@/components/TutorialDialog";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { toast } from "sonner";
-
-// Demo data for UI preview
-const DEMO_DOCUMENTS: DocumentData[] = [
-  {
-    id: "1",
-    name: "Research Paper - Machine Learning.pdf",
-    type: "pdf",
-    uploadedAt: "2 hours ago",
-    status: "completed",
-    summary: "This paper explores recent advances in machine learning, focusing on transformer architectures and their applications in natural language processing. Key findings include improved accuracy in text classification tasks.",
-    extractedText: "Abstract: In recent years, machine learning has seen tremendous growth...\n\nIntroduction: The field of artificial intelligence continues to evolve rapidly...",
-  },
-  {
-    id: "2",
-    name: "Invoice-2024-March.pdf",
-    type: "pdf",
-    uploadedAt: "1 day ago",
-    status: "completed",
-    summary: "Invoice from Acme Corp for consulting services rendered in March 2024. Total amount: $4,500. Payment due: April 15, 2024.",
-    extractedText: "INVOICE\nDate: March 31, 2024\nInvoice #: INV-2024-003\n\nBill To: Client Corp\nFrom: Acme Corp\n\nServices: Consulting\nAmount: $4,500.00",
-  },
-  {
-    id: "3",
-    name: "Whiteboard Notes.jpg",
-    type: "image",
-    uploadedAt: "3 days ago",
-    status: "completed",
-    summary: "Whiteboard notes from a brainstorming session covering product roadmap items, including user authentication, dashboard redesign, and API integration milestones.",
-    extractedText: "Q2 Roadmap\n- Auth system\n- Dashboard v2\n- API integration\n- Mobile responsive\n\nPriority: High → Auth, Dashboard",
-  },
-];
+import { supabase } from "@/integrations/supabase/client";
+import { useAuth } from "@/hooks/useAuth";
 
 const Dashboard = () => {
   const navigate = useNavigate();
-  const [documents, setDocuments] = useState<DocumentData[]>(DEMO_DOCUMENTS);
+  const { user, signOut } = useAuth();
+  const [documents, setDocuments] = useState<DocumentData[]>([]);
   const [selectedDoc, setSelectedDoc] = useState<DocumentData | null>(null);
   const [viewerOpen, setViewerOpen] = useState(false);
   const [uploadOpen, setUploadOpen] = useState(false);
   const [isProcessing, setIsProcessing] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
   const [showTutorial, setShowTutorial] = useState(false);
+  const [loadingDocs, setLoadingDocs] = useState(true);
+
+  // Load documents from Supabase
+  useEffect(() => {
+    if (!user) return;
+    const fetchDocs = async () => {
+      const { data, error } = await supabase
+        .from("documents")
+        .select("*")
+        .order("created_at", { ascending: false });
+
+      if (error) {
+        toast.error("Failed to load documents");
+        console.error(error);
+      } else {
+        setDocuments(
+          (data || []).map((d) => ({
+            id: d.id,
+            name: d.name,
+            type: d.file_type as "pdf" | "image",
+            uploadedAt: new Date(d.created_at).toLocaleDateString(),
+            status: d.status as "processing" | "completed" | "error",
+            summary: d.summary || undefined,
+            extractedText: d.extracted_text || undefined,
+          }))
+        );
+      }
+      setLoadingDocs(false);
+    };
+    fetchDocs();
+  }, [user]);
 
   useEffect(() => {
     const tutorialSeen = localStorage.getItem("docuscan_tutorial_seen");
-    if (!tutorialSeen) {
-      setShowTutorial(true);
-    }
+    if (!tutorialSeen) setShowTutorial(true);
   }, []);
 
   const handleTutorialClose = () => {
@@ -63,29 +64,97 @@ const Dashboard = () => {
     localStorage.setItem("docuscan_tutorial_seen", "true");
   };
 
-  const handleFileSelect = (file: File) => {
+  const handleFileSelect = async (file: File) => {
+    if (!user) return;
     setIsProcessing(true);
-    // TODO: Replace with actual AI processing via edge function
-    setTimeout(() => {
+
+    try {
+      const fileType = file.type.startsWith("image/") ? "image" : "pdf";
+      const filePath = `${user.id}/${Date.now()}_${file.name}`;
+
+      // Upload file to storage
+      const { error: uploadError } = await supabase.storage
+        .from("documents")
+        .upload(filePath, file);
+
+      if (uploadError) throw uploadError;
+
+      // Create document record
+      const { data: docData, error: insertError } = await supabase
+        .from("documents")
+        .insert({
+          user_id: user.id,
+          name: file.name,
+          file_type: fileType,
+          file_path: filePath,
+          status: "processing",
+        })
+        .select()
+        .single();
+
+      if (insertError) throw insertError;
+
+      // Add to local state immediately
       const newDoc: DocumentData = {
-        id: Date.now().toString(),
-        name: file.name,
-        type: file.type.startsWith("image/") ? "image" : "pdf",
+        id: docData.id,
+        name: docData.name,
+        type: fileType,
         uploadedAt: "Just now",
-        status: "completed",
-        summary: "This document has been analyzed by AI. The content appears to contain important information that has been extracted and summarized for your convenience.",
-        extractedText: "Sample extracted text from the uploaded document. This will be replaced with actual OCR results when the AI backend is connected.",
+        status: "processing",
       };
       setDocuments((prev) => [newDoc, ...prev]);
-      setIsProcessing(false);
       setUploadOpen(false);
-      toast.success("Document analyzed successfully!");
-    }, 2500);
+
+      // Trigger AI processing
+      const { data: session } = await supabase.auth.getSession();
+      const response = await supabase.functions.invoke("process-document", {
+        body: {
+          documentId: docData.id,
+          filePath,
+          fileName: file.name,
+          fileType,
+        },
+      });
+
+      if (response.error) {
+        toast.error("AI processing failed. Document saved.");
+        setDocuments((prev) =>
+          prev.map((d) =>
+            d.id === docData.id ? { ...d, status: "error" as const } : d
+          )
+        );
+      } else {
+        const result = response.data;
+        setDocuments((prev) =>
+          prev.map((d) =>
+            d.id === docData.id
+              ? {
+                  ...d,
+                  status: "completed" as const,
+                  summary: result.summary,
+                  extractedText: result.extracted_text,
+                }
+              : d
+          )
+        );
+        toast.success("Document analyzed successfully!");
+      }
+    } catch (error: any) {
+      toast.error(error.message || "Upload failed");
+      console.error(error);
+    } finally {
+      setIsProcessing(false);
+    }
   };
 
   const handleDocClick = (doc: DocumentData) => {
     setSelectedDoc(doc);
     setViewerOpen(true);
+  };
+
+  const handleSignOut = async () => {
+    await signOut();
+    navigate("/");
   };
 
   const filteredDocs = documents.filter((d) =>
@@ -94,7 +163,6 @@ const Dashboard = () => {
 
   return (
     <div className="min-h-screen bg-background">
-      {/* Header */}
       <header className="sticky top-0 z-40 border-b border-border/50 bg-background/80 backdrop-blur-lg">
         <div className="container flex items-center justify-between h-16 px-4 sm:px-6">
           <div className="flex items-center gap-3">
@@ -104,14 +172,7 @@ const Dashboard = () => {
             <span className="font-bold text-foreground hidden sm:inline">DocuScan AI</span>
           </div>
           <div className="flex items-center gap-2">
-            <Button
-              variant="ghost"
-              size="sm"
-              onClick={() => {
-                // TODO: actual logout
-                navigate("/");
-              }}
-            >
+            <Button variant="ghost" size="sm" onClick={handleSignOut}>
               <LogOut className="w-4 h-4" />
               <span className="hidden sm:inline">Sign Out</span>
             </Button>
@@ -119,9 +180,7 @@ const Dashboard = () => {
         </div>
       </header>
 
-      {/* Main Content */}
       <main className="container px-4 sm:px-6 py-8 max-w-4xl">
-        {/* Welcome & Upload */}
         <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 mb-8">
           <div>
             <h1 className="text-2xl font-bold text-foreground">Your Documents</h1>
@@ -135,7 +194,6 @@ const Dashboard = () => {
           </Button>
         </div>
 
-        {/* Search */}
         <div className="relative mb-6">
           <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground" />
           <Input
@@ -147,8 +205,11 @@ const Dashboard = () => {
           />
         </div>
 
-        {/* Document List */}
-        {filteredDocs.length === 0 ? (
+        {loadingDocs ? (
+          <div className="flex items-center justify-center py-16">
+            <div className="w-8 h-8 rounded-full border-2 border-primary border-t-transparent animate-spin" />
+          </div>
+        ) : filteredDocs.length === 0 ? (
           <div className="flex flex-col items-center justify-center py-16 text-center">
             <div className="w-16 h-16 rounded-2xl bg-muted flex items-center justify-center mb-4">
               <Sparkles className="w-8 h-8 text-muted-foreground" />
@@ -183,7 +244,6 @@ const Dashboard = () => {
         )}
       </main>
 
-      {/* Upload Dialog */}
       <Dialog open={uploadOpen} onOpenChange={setUploadOpen}>
         <DialogContent className="sm:max-w-md">
           <DialogHeader>
@@ -193,14 +253,12 @@ const Dashboard = () => {
         </DialogContent>
       </Dialog>
 
-      {/* Document Viewer */}
       <DocumentViewer
         document={selectedDoc}
         open={viewerOpen}
         onClose={() => setViewerOpen(false)}
       />
 
-      {/* Tutorial */}
       <TutorialDialog open={showTutorial} onClose={handleTutorialClose} />
     </div>
   );
