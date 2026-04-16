@@ -48,14 +48,38 @@ const Auth = () => {
           setLoading(false);
           return;
         }
-        const { error } = await supabase.auth.signUp({
-          email,
-          password,
-          options: {
-            data: { full_name: name },
-            emailRedirectTo: window.location.origin,
-          },
-        });
+
+        const createProfile = async (user: any) => {
+  const { data, error } = await supabase.from("profiles").insert({
+    id: user.id,
+    email: user.email,
+  });
+
+  console.log("PROFILE INSERT:", data, error);
+};
+
+       const { data, error } = await supabase.auth.signUp({
+  email,
+  password,
+  options: {
+    data: { full_name: name },
+    emailRedirectTo: window.location.origin,
+  },
+});
+
+// get user after signup
+const {
+  data: { user },
+} = await supabase.auth.getUser();
+
+// insert into profiles
+if (user) {
+  await createProfile(user);
+}
+
+if (data.user) {
+  await createProfile(data.user);
+}
         if (error) throw error;
         toast.success("Check your email to confirm your account!");
       }
@@ -241,3 +265,4 @@ const Auth = () => {
 };
 
 export default Auth;
+

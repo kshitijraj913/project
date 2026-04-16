@@ -13,6 +13,18 @@ interface DocumentViewerProps {
   onClose: () => void;
 }
 
+{document?.type === "pdf" ? (
+  <iframe
+    src={document.fileUrl}
+    className="w-full h-[500px]"
+  />
+) : (
+  <img
+    src={document.fileUrl}
+    className="w-full"
+  />
+)}
+
 const DocumentViewer = ({ document, open, onClose }: DocumentViewerProps) => {
   const [copiedField, setCopiedField] = useState<string | null>(null);
 

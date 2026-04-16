@@ -10,14 +10,18 @@ export interface DocumentData {
   status: "processing" | "completed" | "error";
   summary?: string;
   extractedText?: string;
+
+  file_path?: string; // 👈 add this
+  fileUrl?: string;   // 👈 add this
 }
 
 interface DocumentCardProps {
   document: DocumentData;
   onClick: (doc: DocumentData) => void;
+  onDelete: (id: string) => void; // ✅ add this
 }
 
-const DocumentCard = ({ document, onClick }: DocumentCardProps) => {
+const DocumentCard = ({ document, onClick, onDelete }: DocumentCardProps) => {
   const Icon = document.type === "image" ? Image : FileText;
 
   const statusConfig = {
@@ -45,6 +49,15 @@ const DocumentCard = ({ document, onClick }: DocumentCardProps) => {
                 {document.status === "processing" && <Sparkles className="w-3 h-3 mr-1 animate-spin" />}
                 {status.label}
               </Badge>
+              <button
+  onClick={(e) => {
+    e.stopPropagation();
+    onDelete(document.id);
+  }}
+  className="text-xs text-red-500 hover:underline"
+>
+  Delete
+</button>
             </div>
             {document.summary && (
               <p className="text-xs text-muted-foreground mt-1 line-clamp-2">{document.summary}</p>

@@ -38,16 +38,17 @@ const Dashboard = () => {
         console.error(error);
       } else {
         setDocuments(
-          (data || []).map((d) => ({
-            id: d.id,
-            name: d.name,
-            type: d.file_type as "pdf" | "image",
-            uploadedAt: new Date(d.created_at).toLocaleDateString(),
-            status: d.status as "processing" | "completed" | "error",
-            summary: d.summary || undefined,
-            extractedText: d.extracted_text || undefined,
-          }))
-        );
+  (data || []).map((d) => ({
+    id: d.id,
+    name: d.name,
+    type: d.file_type as "pdf" | "image",
+    uploadedAt: new Date(d.created_at).toLocaleDateString(),
+    status: d.status as "processing" | "completed" | "error",
+    summary: d.summary || undefined,
+    extractedText: d.extracted_text || undefined,
+    file_path: d.file_path, // 👈 ADD THIS
+  }))
+);
       }
       setLoadingDocs(false);
     };
@@ -107,38 +108,16 @@ const Dashboard = () => {
 
       // Trigger AI processing
       const { data: session } = await supabase.auth.getSession();
-      const response = await supabase.functions.invoke("process-document", {
-        body: {
-          documentId: docData.id,
-          filePath,
-          fileName: file.name,
-          fileType,
-        },
-      });
+   //   const response = await supabase.functions.invoke("process-document", {
+   //     body: {
+  //      documentId: docData.id,
+  //      filePath,toLocaleDateString
+  //      fileName: file.name,
+//      fileType,
+  //      }
+    //  });
 
-      if (response.error) {
-        toast.error("AI processing failed. Document saved.");
-        setDocuments((prev) =>
-          prev.map((d) =>
-            d.id === docData.id ? { ...d, status: "error" as const } : d
-          )
-        );
-      } else {
-        const result = response.data;
-        setDocuments((prev) =>
-          prev.map((d) =>
-            d.id === docData.id
-              ? {
-                  ...d,
-                  status: "completed" as const,
-                  summary: result.summary,
-                  extractedText: result.extracted_text,
-                }
-              : d
-          )
-        );
-        toast.success("Document analyzed successfully!");
-      }
+      toast.success("Document uploaded successfully!");
     } catch (error: any) {
       toast.error(error.message || "Upload failed");
       console.error(error);
@@ -147,10 +126,22 @@ const Dashboard = () => {
     }
   };
 
-  const handleDocClick = (doc: DocumentData) => {
-    setSelectedDoc(doc);
-    setViewerOpen(true);
-  };
+  const handleDocClick = async (doc: DocumentData) => {
+  if (!doc.file_path) return;
+
+  const { data } = await supabase.storage
+    .from("documents")
+    .createSignedUrl(doc.file_path, 60);
+
+    console.log("URL:", data?.signedUrl);
+
+  setSelectedDoc({
+    ...doc,
+    fileUrl: data?.signedUrl,
+  });
+
+  setViewerOpen(true);
+};
 
   const handleSignOut = async () => {
     await signOut();
@@ -160,6 +151,18 @@ const Dashboard = () => {
   const filteredDocs = documents.filter((d) =>
     d.name.toLowerCase().includes(searchQuery.toLowerCase())
   );
+  
+  const handleDelete = async (id: string) => {
+  try {
+    await supabase.from("documents").delete().eq("id", id);
+
+    setDocuments((prev) => prev.filter((d) => d.id !== id));
+
+    toast.success("Document deleted");
+  } catch (error) {
+    toast.error("Delete failed");
+  }
+};
 
   return (
     <div className="min-h-screen bg-background">
@@ -237,7 +240,7 @@ const Dashboard = () => {
                 className="animate-fade-in"
                 style={{ animationDelay: `${i * 0.05}s` }}
               >
-                <DocumentCard document={doc} onClick={handleDocClick} />
+                <DocumentCard document={doc} onClick={handleDocClick} onDelete={handleDelete}/>
               </div>
             ))}
           </div>
